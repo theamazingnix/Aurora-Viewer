@@ -5,6 +5,9 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -87,8 +90,26 @@ pub(super) fn resolve(text: &str, selector: Option<i32>, chat_type: ChatType) ->
     }
 }
 
+/// The channel and message of a conversation line that opens with a channel
+/// ("/1 hello", "/-5 ping"): FSFloaterIM::sendMsgFromInputEditor
+/// (fsfloaterim.cpp, FIRE-24133) says such a line in nearby chat on that
+/// channel, through FSNearbyChat::sendChatFromViewer, instead of sending it
+/// to the conversation, in a 1:1 conversation as in a group. It is checked
+/// before the OOC close and the MU* pose, which the line does not take, and
+/// after the Alt+Enter OOC wrap, which hides the channel. A number too long
+/// for a channel is not redirected and stays in the conversation, where
+/// Firestorm would say it on channel 0 in public: Aurora's own, safer rule.
+/// The line is trimmed first, as sendMsgFromInputEditor trims it.
+pub fn im_channel_redirect(text: &str) -> Option<(i32, String)> {
+    let text = text.trim();
+    let (channel, message) = parse_channel(text);
+    // parse_channel gives the text back unchanged when it has no `/n`
+    (message != text).then_some((channel, message))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::im_channel_redirect;
     use aurora_net::ChatType;
 
     fn resolve(text: &str, selector: Option<i32>) -> (i32, String) {
@@ -131,5 +152,30 @@ mod tests {
         assert_eq!(resolve("hi", None), (0, "hi".into()));
         // Alt+Enter wraps first, so the selector's channel carries the OOC line
         assert_eq!(resolve(&super::super::ooc("brb"), Some(5)), (5, "(( brb ))".into()));
+    }
+
+    /// FIRE-24133: a conversation line opening with `/n` is said on channel
+    /// n in nearby chat; any other line stays in the conversation.
+    #[test]
+    fn a_conversation_line_with_a_channel_goes_to_that_channel() {
+        assert_eq!(im_channel_redirect("/1 example"), Some((1, "example".into())));
+        assert_eq!(im_channel_redirect("/-42 ping"), Some((-42, "ping".into())));
+        assert_eq!(im_channel_redirect("/7cmd"), Some((7, "cmd".into())));
+        assert_eq!(im_channel_redirect("/0 hello"), Some((0, "hello".into())));
+        // a bare channel says an empty line on it, as in nearby chat
+        assert_eq!(im_channel_redirect("/5"), Some((5, String::new())));
+        // trimmed first, as sendMsgFromInputEditor does
+        assert_eq!(im_channel_redirect(" /5 hi \n"), Some((5, "hi".into())));
+        for stays in [
+            "hello",
+            "/me waves",
+            "/sysinfo",
+            "/-",
+            "//5 again",
+            "(( /5 hi ))",
+            "/99999999999 too long",
+        ] {
+            assert_eq!(im_channel_redirect(stays), None, "{stays}");
+        }
     }
 }
